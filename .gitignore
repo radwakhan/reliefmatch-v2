@@ -22,3 +22,14 @@ vector_index/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local HTTPS dev certificates
+frontend/certs/
+
+# Frontend build/deps & local SQLite runtime DBs
+frontend/node_modules/
+frontend/dist/
+data/*.db
+data/*.db-*
+.pytest_cache/
+

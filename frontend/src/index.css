@@ -1,0 +1,58 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0b0f14;
+    color: #e6edf3;
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #263341 #0b0f14;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dark Industrial styling for MapLibre GL JS controls & attribution */
+.maplibregl-ctrl-group {
+  background: rgba(17, 24, 32, 0.92) !important;
+  border: 1px solid #263341 !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65) !important;
+}
+
+.maplibregl-ctrl-group button {
+  background: transparent !important;
+  border-color: #263341 !important;
+}
+
+.maplibregl-ctrl-group button + button {
+  border-top: 1px solid #263341 !important;
+}
+
+.maplibregl-ctrl-group button:hover {
+  background: rgba(0, 194, 168, 0.14) !important;
+}
+
+.maplibregl-ctrl-icon {
+  filter: invert(0.88) brightness(1.05);
+}
+
+.maplibregl-ctrl-attrib {
+  background: rgba(11, 15, 20, 0.85) !important;
+  color: #94a3b8 !important;
+  font-size: 10px !important;
+  border-top-left-radius: 3px;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: #cbd5e1 !important;
+}
