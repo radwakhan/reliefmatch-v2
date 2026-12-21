@@ -11,6 +11,7 @@ from backend.main import app
 
 def _make_client(tmp_path: Path, *, seed_demo: bool = True):
     db_file = tmp_path / "test_real_ops.db"
+    os.environ.pop("DATABASE_URL", None)
     os.environ["REAL_OPS_DB_PATH"] = str(db_file)
     os.environ["RELIEF_SEED_DEMO_ACCOUNTS"] = "true" if seed_demo else "false"
     return TestClient(app)

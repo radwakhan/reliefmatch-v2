@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { api, getStoredAuthToken } from "../services/api";
+import { api, buildWsUrl, getStoredAuthToken } from "../services/api";
 
 const SimulationContext = createContext(null);
 
@@ -95,8 +95,7 @@ export function SimulationProvider({ enabled = false, children }) {
         setWsStatus("disconnected");
         return;
       }
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${proto}//${window.location.host}/ws/simulation?token=${encodeURIComponent(token)}`;
+      const wsUrl = buildWsUrl(`/ws/simulation?token=${encodeURIComponent(token)}`);
       setWsStatus("connecting");
 
       const ws = new WebSocket(wsUrl);

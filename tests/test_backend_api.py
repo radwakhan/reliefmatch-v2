@@ -12,6 +12,7 @@ from backend.main import app
 
 def _setup_client(tmp_path: Path, monkeypatch):
     db_file = tmp_path / "sim_api_test.db"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("REAL_OPS_DB_PATH", str(db_file))
     monkeypatch.setenv("RELIEF_SEED_DEMO_ACCOUNTS", "true")
     return TestClient(app)

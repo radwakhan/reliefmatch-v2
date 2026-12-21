@@ -1,5 +1,15 @@
-const API_BASE = "";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 export const AUTH_STORAGE_KEY = "reliefmatch_real_ops_auth_v1";
+
+export function buildWsUrl(path) {
+  const configured = (import.meta.env.VITE_WS_BASE_URL || "").replace(/\/$/, "");
+  if (configured) return `${configured}${path}`;
+  if (API_BASE) {
+    return `${API_BASE.replace(/^http/i, "ws")}${path}`;
+  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${path}`;
+}
 
 export function getStoredAuthToken() {
   try {

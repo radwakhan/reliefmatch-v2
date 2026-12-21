@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -29,6 +30,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await manager.shutdown()
+        app.state.real_ops_db.close()
 
 
 app = FastAPI(
@@ -36,6 +38,12 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+
+_extra_origins = [
+    o.strip()
+    for o in os.getenv("CORS_ALLOW_ORIGINS", "").split(",")
+    if o.strip()
+]
 
 app.add_middleware(
     CORSMiddleware,
@@ -46,6 +54,7 @@ app.add_middleware(
         "https://127.0.0.1:5173",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
+        *_extra_origins,
     ],
     allow_origin_regex=r"^https?://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$",
     allow_credentials=True,
@@ -64,7 +73,12 @@ app.include_router(real_ops.router)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "service": "ReliefMatch Command Center API"}
+    db = getattr(app.state, "real_ops_db", None)
+    return {
+        "status": "ok",
+        "service": "ReliefMatch Command Center API",
+        "database_backend": db.db_backend if db else "unknown",
+    }
 
 
 @app.websocket("/ws/real-ops")

@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { realOpsApi } from "../services/api";
+import { buildWsUrl, realOpsApi } from "../services/api";
 import { withLiveGpsState } from "../utils/gpsFreshness";
 
 const STORAGE_KEY = "reliefmatch_real_ops_auth_v1";
@@ -141,10 +141,7 @@ export function RealOpsProvider({ children }) {
     const connect = () => {
       if (disposed) return;
       setRealWsStatus("connecting");
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${proto}//${window.location.host}/ws/real-ops?token=${encodeURIComponent(
-        token
-      )}`;
+      const wsUrl = buildWsUrl(`/ws/real-ops?token=${encodeURIComponent(token)}`);
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

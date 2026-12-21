@@ -8,3 +8,13 @@ groq
 python-dotenv
 scikit-learn==1.9.1
 joblib
+
+# Web API & PostgreSQL Production Support
+fastapi
+uvicorn[standard]
+pydantic
+httpx
+websockets
+python-multipart
+psycopg[binary]>=3.2.0
+psycopg-pool>=3.2.0
