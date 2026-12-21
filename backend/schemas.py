@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ScenarioRequest(BaseModel):
@@ -109,6 +110,13 @@ class RealEmergencySubmitRequest(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0)
     location_source: Literal["gps", "map_click", "manual"] = "map_click"
 
+    @field_validator("latitude", "longitude")
+    @classmethod
+    def _validate_finite_coords(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("Coordinate must be a finite number.")
+        return v
+
 
 class RealTeamCreateRequest(BaseModel):
     team_name: str = Field(..., min_length=2, max_length=80)
@@ -131,6 +139,13 @@ class RealTeamLocationUpdateRequest(BaseModel):
     speed_mps: Optional[float] = Field(default=None, ge=0.0, le=200.0)
     heading_deg: Optional[float] = Field(default=None, ge=0.0, le=360.0)
     tracking_active: bool = True
+
+    @field_validator("latitude", "longitude", "accuracy_m", "speed_mps", "heading_deg")
+    @classmethod
+    def _validate_finite_telemetry(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None and not math.isfinite(v):
+            raise ValueError("Telemetry value must be finite.")
+        return v
 
 
 class RealTeamTrackingToggleRequest(BaseModel):

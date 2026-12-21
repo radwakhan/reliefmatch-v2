@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from backend.real_ops.auth import hash_password
+from backend.real_ops.rate_limit import is_production_env
 from backend.real_ops.db_adapter import (
     DEFAULT_SQLITE_PATH,
     ConnectionSession,
@@ -278,7 +279,10 @@ class RealOpsDatabase:
                             (f"INV-{uuid.uuid4().hex[:8].upper()}", cid, res, qty, now),
                         )
 
-            seed_demo = os.getenv("RELIEF_SEED_DEMO_ACCOUNTS", "").strip().lower() in ("1", "true", "yes")
+            seed_demo = (
+                os.getenv("RELIEF_SEED_DEMO_ACCOUNTS", "").strip().lower() in ("1", "true", "yes")
+                and not is_production_env()
+            )
             if seed_demo:
                 teams_count = conn.fetchone("SELECT COUNT(*) AS cnt FROM rescue_teams")["cnt"]
                 if teams_count == 0:
@@ -788,7 +792,8 @@ class RealOpsDatabase:
         ml_confidence: Optional[float],
     ) -> dict[str, Any]:
         with self._adapter.connection(write_tx=True) as conn:
-            eid = f"REAL-{secrets.token_hex(5).upper()}"
+            # 128-bit cryptographic randomness prevents public tracking ID enumeration
+            eid = f"REAL-{secrets.token_hex(16).upper()}"
             now = utc_now_iso()
             conn.execute(
                 """

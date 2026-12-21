@@ -1,13 +1,13 @@
 streamlit
 pandas
-numpy
+numpy>=2.0.0,<2.5.0
 pymupdf
 sentence-transformers
 faiss-cpu
 groq
 python-dotenv
 scikit-learn==1.9.1
-joblib
+joblib>=1.4.2
 
 # Web API & PostgreSQL Production Support
 fastapi

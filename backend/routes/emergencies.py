@@ -8,6 +8,7 @@ import pandas as pd
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
 from backend.real_ops.auth import require_roles
+from backend.real_ops.rate_limit import api_rate_limiter, get_client_ip
 from backend.schemas import (
     DispatchRequestsPayload,
     EmergencySubmissionRequest,
@@ -65,11 +66,17 @@ async def classify_humaid_sample():
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+MAX_CSV_BYTES = 2 * 1024 * 1024
+
+
 @router.post("/classify-batch-csv")
-async def classify_batch_csv(file: UploadFile = File(...)):
+async def classify_batch_csv(request: Request, file: UploadFile = File(...)):
+    api_rate_limiter.check(f"ml_batch:{get_client_ip(request)}", limit=15, window_seconds=60)
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Please upload a valid .csv file.")
-    raw = await file.read()
+    raw = await file.read(MAX_CSV_BYTES + 1)
+    if len(raw) > MAX_CSV_BYTES:
+        raise HTTPException(status_code=413, detail="CSV file exceeds maximum 2 MB limit.")
     try:
         df = pd.read_csv(io.BytesIO(raw))
         return classify_messages_dataframe(df)
@@ -116,13 +123,17 @@ async def dispatch_requests(
 
 @router.post("/import-csv")
 async def import_uipath_csv(
+    request: Request,
     file: UploadFile = File(...),
     auto_dispatch: bool = Query(default=False),
     manager: SimulationManager = Depends(get_manager),
 ):
+    api_rate_limiter.check(f"import_csv:{get_client_ip(request)}", limit=15, window_seconds=60)
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Please upload a valid .csv file.")
-    raw = await file.read()
+    raw = await file.read(MAX_CSV_BYTES + 1)
+    if len(raw) > MAX_CSV_BYTES:
+        raise HTTPException(status_code=413, detail="CSV file exceeds maximum 2 MB limit.")
     try:
         df = pd.read_csv(io.BytesIO(raw))
     except Exception as exc:

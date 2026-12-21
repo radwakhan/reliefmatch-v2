@@ -1,0 +1,30 @@
+# Version control & editor artifacts
+.git/
+.gitignore
+.vscode/
+
+# Secrets, certificates, and local databases (NEVER package into container image)
+.env
+.env.*
+!.env.example
+frontend/certs/
+data/*.db
+data/*.db-*
+
+# Python environments & caches
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Frontend build outputs & dev dependencies (rebuilt cleanly in Stage 1)
+frontend/node_modules/
+frontend/dist/
+
+# Tests, logs, & Streamlit-only backup/docs
+tests/
+*.log
+app.py
+DEPLOYMENT.md

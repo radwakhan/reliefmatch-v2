@@ -12,6 +12,11 @@ from backend.real_ops.auth import (
 )
 from backend.real_ops.db import RealOpsDatabase
 from backend.real_ops.matching import recommend_teams_for_emergency
+from backend.real_ops.rate_limit import (
+    api_rate_limiter,
+    get_client_ip,
+    login_lockout,
+)
 from backend.real_ops.routing import compute_road_route
 from backend.schemas import (
     PriorityAssessRequest,
@@ -47,13 +52,20 @@ async def _broadcast_real_ops(request: Request, event_type: str) -> None:
 
 @router.post("/auth/login")
 async def login_real_ops(payload: RealLoginRequest, request: Request):
+    ip = get_client_ip(request)
+    api_rate_limiter.check(f"login:{ip}", limit=20, window_seconds=60)
+    identity_key = f"{ip}:{payload.username.strip().lower()}"
+    login_lockout.check_not_locked(identity_key)
+
     db = _db(request)
     user = db.authenticate_user(payload.username, payload.password)
     if not user:
+        login_lockout.record_failure(identity_key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password.",
         )
+    login_lockout.record_success(identity_key)
     token = create_access_token(
         user_id=user["id"],
         username=user["username"],
@@ -69,6 +81,8 @@ async def register_real_ops_user(
     request: Request,
     current_user: Optional[dict] = Depends(get_optional_user),
 ):
+    ip = get_client_ip(request)
+    api_rate_limiter.check(f"register:{ip}", limit=10, window_seconds=60)
     # Public signup is restricted to reporter accounts; elevated accounts require an operator.
     if payload.role in ("operator", "rescue_team"):
         if not current_user or current_user.get("role") != "operator":
@@ -109,7 +123,9 @@ async def get_real_ops_me(current_user: dict = Depends(get_current_user)):
 # ── AI Priority Preview & Public Emergency Reporting ──────────────────────
 
 @router.post("/ai-preview")
-async def preview_real_emergency_priority(payload: PriorityAssessRequest):
+async def preview_real_emergency_priority(payload: PriorityAssessRequest, request: Request):
+    ip = get_client_ip(request)
+    api_rate_limiter.check(f"ai_preview:{ip}", limit=25, window_seconds=60)
     return assess_emergency_priority(
         emergency=payload.emergency,
         description=payload.description,
@@ -124,6 +140,8 @@ async def submit_real_emergency(
     request: Request,
     current_user: Optional[dict] = Depends(get_optional_user),
 ):
+    ip = get_client_ip(request)
+    api_rate_limiter.check(f"submit_emergency:{ip}", limit=10, window_seconds=60)
     db = _db(request)
     assessment = assess_emergency_priority(
         emergency=payload.emergency_type,
@@ -159,8 +177,13 @@ async def submit_real_emergency(
 @router.get("/emergencies/{emergency_id}/track")
 async def track_real_emergency(emergency_id: str, request: Request):
     """Public status tracker that withholds private rescue team GPS coordinates."""
+    ip = get_client_ip(request)
+    api_rate_limiter.check(f"track:{ip}", limit=30, window_seconds=60)
+    cleaned = emergency_id.strip().upper()
+    if len(cleaned) > 64 or not cleaned.startswith("REAL-"):
+        raise HTTPException(status_code=400, detail="Invalid emergency tracking ID format.")
     db = _db(request)
-    record = db.get_public_tracking_status(emergency_id.strip().upper())
+    record = db.get_public_tracking_status(cleaned)
     if not record:
         raise HTTPException(status_code=404, detail=f"Emergency request '{emergency_id}' not found.")
     return record

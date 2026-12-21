@@ -12,15 +12,33 @@ from typing import Callable, Optional
 from fastapi import Depends, HTTPException, Request, WebSocket, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from backend.real_ops.rate_limit import is_production_env
+
 VALID_ROLES = ("operator", "rescue_team", "reporter")
 
 _DEV_FALLBACK_SECRET = secrets.token_hex(32)
+_PLACEHOLDER_PREFIXES = ("change-me", "your-", "replace-with")
 _bearer = HTTPBearer(auto_error=False)
 
 
+def validate_auth_secret() -> None:
+    """Enforce mandatory, high-entropy RELIEF_AUTH_SECRET when running in production."""
+    secret = (os.getenv("RELIEF_AUTH_SECRET") or "").strip()
+    if is_production_env():
+        if not secret or len(secret) < 32 or secret.lower().startswith(_PLACEHOLDER_PREFIXES):
+            raise RuntimeError(
+                "Production startup blocked: RELIEF_AUTH_SECRET must be set to a random value "
+                "of at least 32 characters (not an example placeholder)."
+            )
+
+
 def _get_secret() -> bytes:
-    secret = os.getenv("RELIEF_AUTH_SECRET") or _DEV_FALLBACK_SECRET
-    return secret.encode("utf-8")
+    secret = (os.getenv("RELIEF_AUTH_SECRET") or "").strip()
+    if is_production_env():
+        if not secret or len(secret) < 32 or secret.lower().startswith(_PLACEHOLDER_PREFIXES):
+            raise RuntimeError("RELIEF_AUTH_SECRET is missing or insecure for production use.")
+        return secret.encode("utf-8")
+    return (secret or _DEV_FALLBACK_SECRET).encode("utf-8")
 
 
 def hash_password(password: str, salt: Optional[str] = None) -> str:

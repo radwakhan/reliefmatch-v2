@@ -67,7 +67,7 @@ def test_real_ops_auth_protects_private_gps_and_allows_safe_tracking(tmp_path: P
         assert sub.status_code == 201, sub.text
         em = sub.json()["emergency"]
         assert em["id"].startswith("REAL-")
-        assert len(em["id"]) == 15  # 10 hex chars = 40-bit unpredictable tracking token
+        assert len(em["id"]) == 37  # 32 hex chars = 128-bit unpredictable tracking token
         assert em["priority"] in ("Critical", "High", "Medium", "Low")
 
         track = client.get(f"/api/real/emergencies/{em['id']}/track")
