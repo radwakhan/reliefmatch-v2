@@ -56,6 +56,7 @@ Configure these in **Hugging Face Space → Settings → Variables and Secrets**
 | `RELIEF_ENV` | Variable | **Yes** (`production`) | Enforces prod secret validation, HSTS, strict CORS, and blocks demo seeding |
 | `RELIEF_SEED_DEMO_ACCOUNTS` | Variable | Must be `false`/unset | Public demo passwords are disabled automatically in production |
 | `FORWARDED_ALLOW_IPS` | Variable | Optional (default CIDRs) | Trusted proxy CIDRs for `--proxy-headers` (`127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10`); never use `*` publicly |
+| `DB_POOL_MIN_SIZE` / `DB_POOL_MAX_IDLE` | Variable | `0` / `120` | Pool tuning for Neon Free autosuspend (`min_size=0` avoids idle stale connections; `check_connection` discards closed links before checkout) |
 | `PORT` | Variable | Render auto / `7860` | Render injects `PORT` dynamically (e.g. `10000`); HF Spaces defaults to `7860` |
 
 ---

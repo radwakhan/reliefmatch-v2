@@ -184,7 +184,13 @@ export default function ReportEmergency() {
       });
       showRealNotice(`Emergency submitted: ${res.emergency.id}`, "success");
     } catch (err) {
-      setSubmitError(err.message || "Submission failed");
+      if (err?.status === 503 || err?.code === "database_unavailable") {
+        setSubmitError(
+          "The relief database is temporarily waking up or reconnecting. Your emergency details are still in the form — please wait a few seconds and click Submit Emergency Report again."
+        );
+      } else {
+        setSubmitError(err.message || "Submission failed. Your form inputs have been preserved.");
+      }
     } finally {
       setSubmitting(false);
     }

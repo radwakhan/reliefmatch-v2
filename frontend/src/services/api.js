@@ -35,14 +35,19 @@ async function request(path, options = {}) {
 
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
+    let code = null;
     if (contentType.includes("application/json")) {
       const errJson = await res.json().catch(() => null);
       if (errJson?.detail) detail = errJson.detail;
+      if (errJson?.code) code = errJson.code;
     } else {
       const text = await res.text().catch(() => "");
       if (text) detail = text;
     }
-    throw new Error(detail);
+    const err = new Error(detail);
+    err.status = res.status;
+    err.code = code;
+    throw err;
   }
 
   if (contentType.includes("application/json")) {

@@ -17,6 +17,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=True)
 
 from backend.real_ops.auth import validate_auth_secret, verify_ws_token
 from backend.real_ops.db import RealOpsDatabase
+from backend.real_ops.db_adapter import DatabaseUnavailableError
 from backend.real_ops.rate_limit import (
     TokenRedactionFilter,
     is_production_env,
@@ -137,13 +138,40 @@ app.include_router(knowledge.router)
 app.include_router(real_ops.router)
 
 
+@app.exception_handler(DatabaseUnavailableError)
+async def database_unavailable_handler(request: Request, exc: DatabaseUnavailableError):
+    del request
+    return JSONResponse(
+        status_code=503,
+        content={"detail": str(exc), "code": "database_unavailable"},
+        headers={"Retry-After": "3"},
+    )
+
+
 @app.get("/api/health")
 async def health():
+    # Intentionally does NOT query Neon/PostgreSQL so Render's periodic health checks allow autosuspend.
     db = getattr(app.state, "real_ops_db", None)
     return {
         "status": "ok",
         "service": "ReliefMatch Command Center API",
         "database_backend": db.db_backend if db else "unknown",
+    }
+
+
+@app.get("/api/health/db")
+async def health_db():
+    """On-demand database connectivity check (not for continuous polling)."""
+    db = getattr(app.state, "real_ops_db", None)
+    if not db:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unavailable", "detail": "Database not initialized."},
+        )
+    db.ping()
+    return {
+        "status": "ok",
+        "database_backend": db.db_backend,
     }
 
 

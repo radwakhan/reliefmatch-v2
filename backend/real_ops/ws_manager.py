@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import WebSocket
 
 from backend.real_ops.db import RealOpsDatabase
+from backend.real_ops.db_adapter import DatabaseUnavailableError
+
+logger = logging.getLogger(__name__)
 
 
 class RealOpsWSManager:
@@ -57,6 +61,9 @@ class RealOpsWSManager:
                 else:
                     payload = self.build_scoped_snapshot(db, claims)
                 await ws.send_json({"event": event_type, "data": payload})
+            except DatabaseUnavailableError:
+                logger.warning("Skipping Real Ops WebSocket broadcast '%s': database temporarily unavailable.", event_type)
+                return
             except Exception:
                 dead.append(ws)
         for ws in dead:

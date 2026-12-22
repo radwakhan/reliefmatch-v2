@@ -172,3 +172,39 @@ def test_postgres_gps_persistence_delivery_and_rollback(pg_db: RealOpsDatabase):
         i for i in pg_db.list_inventory() if i["supply_centre_id"] == "SC-VAI" and i["resource"] == "Medical Kits"
     )
     assert inv_after["available"] == inv_before["available"]
+
+
+def test_postgres_terminated_pool_connection_recovery(pg_db: RealOpsDatabase):
+    """Verify live Neon/PostgreSQL pool discards terminated backends before query execution."""
+    import psycopg
+
+    assert pg_db.ping() is True
+    pool = pg_db._adapter._pool
+
+    # Obtain backend PID of a pooled connection, then return it cleanly and terminate it out-of-band
+    with pool.connection() as pooled_conn:
+        pid = pooled_conn.execute("SELECT pg_backend_pid()").fetchone()["pg_backend_pid"]
+
+    with psycopg.connect(TEST_POSTGRES_URL) as admin_conn:
+        admin_conn.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        admin_conn.commit()
+
+    # Next create_emergency must transparently discard the terminated socket and succeed once
+    created = pg_db.create_emergency(
+        reporter_name="PG Resilience Tester",
+        reporter_user_id=None,
+        emergency_type="Flood",
+        location_label="Resilience Sector",
+        description="Automated test recovering from terminated Neon backend.",
+        resource="Drinking Water",
+        quantity=5,
+        latitude=28.65,
+        longitude=77.36,
+        location_source="map_click",
+        priority="High",
+        ai_reasons=["Resilience test"],
+        ml_category=None,
+        ml_confidence=None,
+    )
+    fetched = pg_db.get_emergency(created["id"])
+    assert fetched is not None and fetched["id"] == created["id"]

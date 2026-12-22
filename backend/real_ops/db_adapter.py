@@ -2,17 +2,78 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import threading
-from contextlib import contextmanager
+import time
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, TypeVar
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 DEFAULT_SQLITE_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "real_ops.db"
 POSTGRES_MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations" / "postgres"
+
+_TRANSIENT_SQLSTATES = {"57P01", "57P02", "57P03", "57P04"}
+
+
+class DatabaseUnavailableError(RuntimeError):
+    """Sanitized error raised when PostgreSQL is temporarily unreachable or reconnecting."""
+
+
+def is_transient_db_error(exc: BaseException) -> bool:
+    """Return True for transient PostgreSQL/Neon disconnects, shutdowns, or pool timeouts."""
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    for _ in range(5):
+        if cur is None or id(cur) in seen:
+            break
+        seen.add(id(cur))
+
+        if isinstance(cur, DatabaseUnavailableError):
+            return True
+
+        sqlstate = str(getattr(cur, "sqlstate", "") or "").upper()
+        if sqlstate.startswith("08") or sqlstate in _TRANSIENT_SQLSTATES:
+            return True
+
+        mod = type(cur).__module__ or ""
+        name = type(cur).__name__
+        if mod.startswith("psycopg_pool") and name == "PoolTimeout":
+            return True
+        if mod.startswith("psycopg") and name in {
+            "OperationalError",
+            "InterfaceError",
+            "AdminShutdown",
+            "CrashShutdown",
+            "CannotConnectNow",
+            "ConnectionException",
+        }:
+            return True
+
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def safe_rollback(conn: Any) -> None:
+    """Roll back only when the connection appears open, never masking original errors."""
+    try:
+        if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+            return
+        conn.rollback()
+    except Exception:
+        pass
+
+
+def _safe_close(conn: Any) -> None:
+    with suppress(Exception):
+        conn.close()
 
 
 @dataclass(frozen=True)
@@ -20,8 +81,13 @@ class DatabaseConfig:
     backend: str  # "sqlite" | "postgresql"
     dsn: str
     sqlite_path: Optional[Path] = None
-    pool_min_size: int = 1
-    pool_max_size: int = 10
+    pool_min_size: int = 0
+    pool_max_size: int = 5
+    pool_timeout: float = 15.0
+    pool_max_idle: float = 120.0
+    pool_max_lifetime: float = 1800.0
+    pool_reconnect_timeout: float = 30.0
+    connect_timeout_s: int = 10
 
 
 def resolve_database_config(
@@ -42,13 +108,27 @@ def resolve_database_config(
             url = "postgresql://" + url[len("postgres://") :]
             lower = url.lower()
         if lower.startswith("postgresql://"):
-            min_sz = max(1, int(os.getenv("DB_POOL_MIN_SIZE", "1")))
-            max_sz = max(min_sz, int(os.getenv("DB_POOL_MAX_SIZE", "10")))
+            # Neon Free autosuspends idle computes after ~5 min; min_size=0 + max_idle=120s
+            # avoids holding idle sockets across suspension and cuts Render Free memory/RAM overhead.
+            min_sz = max(0, int(os.getenv("DB_POOL_MIN_SIZE", "0")))
+            max_sz = max(max(1, min_sz), int(os.getenv("DB_POOL_MAX_SIZE", "5")))
+            pool_timeout = max(1.0, float(os.getenv("DB_POOL_TIMEOUT", "15.0")))
+            pool_max_idle = max(5.0, float(os.getenv("DB_POOL_MAX_IDLE", "120.0")))
+            pool_max_lifetime = max(30.0, float(os.getenv("DB_POOL_MAX_LIFETIME", "1800.0")))
+            pool_reconnect_timeout = max(
+                5.0, float(os.getenv("DB_POOL_RECONNECT_TIMEOUT", "30.0"))
+            )
+            connect_timeout_s = max(2, int(os.getenv("DB_CONNECT_TIMEOUT", "10")))
             return DatabaseConfig(
                 backend="postgresql",
                 dsn=url,
                 pool_min_size=min_sz,
                 pool_max_size=max_sz,
+                pool_timeout=pool_timeout,
+                pool_max_idle=pool_max_idle,
+                pool_max_lifetime=pool_max_lifetime,
+                pool_reconnect_timeout=pool_reconnect_timeout,
+                connect_timeout_s=connect_timeout_s,
             )
         if lower.startswith("sqlite:///"):
             raw_path = url[len("sqlite:///") :]
@@ -142,6 +222,18 @@ class SQLiteBackend:
     def for_update(self) -> str:
         return ""
 
+    def run_read(self, fn: Callable[[], T]) -> T:
+        return fn()
+
+    def ping(self) -> bool:
+        with self._lock:
+            conn = self._raw_connect()
+            try:
+                conn.execute("SELECT 1")
+                return True
+            finally:
+                conn.close()
+
     @contextmanager
     def connection(self, *, write_tx: bool = False) -> Iterator[ConnectionSession]:
         with self._lock:
@@ -153,7 +245,7 @@ class SQLiteBackend:
                 yield session
                 conn.commit()
             except Exception:
-                conn.rollback()
+                safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -177,9 +269,10 @@ class SQLiteBackend:
 
 
 class PostgresBackend:
-    """PostgreSQL implementation backed by psycopg3 ConnectionPool and row-level locking."""
+    """PostgreSQL implementation backed by validated psycopg3 ConnectionPool."""
 
     backend_name = "postgresql"
+    _CHECKOUT_RETRY_DELAYS = (0.25, 0.75)
 
     def __init__(self, config: DatabaseConfig) -> None:
         try:
@@ -193,66 +286,133 @@ class PostgresBackend:
             ) from exc
 
         self._lock = threading.RLock()
+        self._config = config
         self._pool = ConnectionPool(
             conninfo=config.dsn,
             min_size=config.pool_min_size,
             max_size=config.pool_max_size,
-            kwargs={"row_factory": dict_row, "autocommit": False},
+            timeout=config.pool_timeout,
+            max_idle=config.pool_max_idle,
+            max_lifetime=config.pool_max_lifetime,
+            reconnect_timeout=config.pool_reconnect_timeout,
+            check=ConnectionPool.check_connection,
+            kwargs={
+                "row_factory": dict_row,
+                "autocommit": False,
+                "connect_timeout": config.connect_timeout_s,
+                "keepalives": 1,
+                "keepalives_idle": 60,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
+            },
             open=True,
         )
 
     def for_update(self) -> str:
         return " FOR UPDATE"
 
+    def _acquire_checked_connection(self) -> tuple[Any, Any]:
+        """Acquire a pre-validated pool connection with bounded Neon wake-up retries."""
+        delays = (0.0, *self._CHECKOUT_RETRY_DELAYS)
+        last_exc: Optional[Exception] = None
+        for attempt, delay in enumerate(delays, start=1):
+            if delay > 0:
+                time.sleep(delay)
+            ctx = self._pool.connection(timeout=self._config.pool_timeout)
+            try:
+                conn = ctx.__enter__()
+                return ctx, conn
+            except Exception as exc:
+                last_exc = exc
+                with suppress(Exception):
+                    ctx.__exit__(type(exc), exc, exc.__traceback__)
+                if not is_transient_db_error(exc):
+                    raise
+                sqlstate = getattr(exc, "sqlstate", None)
+                logger.warning(
+                    "PostgreSQL connection checkout transient failure (attempt=%d/%d, error=%s, sqlstate=%s)",
+                    attempt,
+                    len(delays),
+                    type(exc).__name__,
+                    sqlstate or "-",
+                )
+        raise DatabaseUnavailableError(
+            "The relief database is temporarily waking up or reconnecting. Please wait a few seconds and try again."
+        ) from last_exc
+
+    def run_read(self, fn: Callable[[], T]) -> T:
+        """Execute an idempotent read callback, retrying once if a mid-read socket drops."""
+        try:
+            return fn()
+        except DatabaseUnavailableError:
+            time.sleep(0.2)
+            return fn()
+
+    def ping(self) -> bool:
+        """Explicit on-demand readiness check (not intended for continuous background polling)."""
+        with self.connection(write_tx=False) as conn:
+            conn.execute("SELECT 1")
+            return True
+
     @contextmanager
     def connection(self, *, write_tx: bool = False) -> Iterator[ConnectionSession]:
-        with self._pool.connection() as conn:
-            try:
-                if write_tx:
-                    # psycopg begins a transaction automatically on first statement when autocommit=False
-                    pass
-                session = ConnectionSession(conn, "postgresql")
-                yield session
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+        ctx, conn = self._acquire_checked_connection()
+        try:
+            session = ConnectionSession(conn, "postgresql")
+            yield session
+            conn.commit()
+        except Exception as exc:
+            safe_rollback(conn)
+            if is_transient_db_error(exc):
+                _safe_close(conn)
+                sqlstate = getattr(exc, "sqlstate", None)
+                logger.warning(
+                    "PostgreSQL connection dropped during operation (write_tx=%s, error=%s, sqlstate=%s)",
+                    write_tx,
+                    type(exc).__name__,
+                    sqlstate or "-",
+                )
+                with suppress(Exception):
+                    ctx.__exit__(type(exc), exc, exc.__traceback__)
+                raise DatabaseUnavailableError(
+                    "The relief database is temporarily waking up or reconnecting. Please wait a few seconds and try again."
+                ) from exc
+            ctx.__exit__(type(exc), exc, exc.__traceback__)
+            raise
+        else:
+            ctx.__exit__(None, None, None)
 
     def init_schema(self, _unused_sqlite_sql: str) -> None:
         migration_files = sorted(POSTGRES_MIGRATIONS_DIR.glob("*.sql"))
         if not migration_files:
             raise RuntimeError(f"No PostgreSQL migrations found in {POSTGRES_MIGRATIONS_DIR}")
 
-        with self._pool.connection() as conn:
-            try:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS schema_migrations (
-                        version INTEGER PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                    )
-                    """
+        with self.connection(write_tx=True) as session:
+            session.raw_conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
-                conn.commit()
-                applied = {
-                    int(r["version"])
-                    for r in conn.execute("SELECT version FROM schema_migrations").fetchall()
-                }
-                for sql_file in migration_files:
-                    version = int(sql_file.name.split("_", 1)[0])
-                    if version in applied:
-                        continue
-                    ddl = sql_file.read_text(encoding="utf-8")
-                    conn.execute(ddl)
-                    conn.execute(
-                        "INSERT INTO schema_migrations (version, name) VALUES (%s, %s)",
-                        (version, sql_file.name),
-                    )
-                    conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+                """
+            )
+            session.raw_conn.commit()
+            applied = {
+                int(r["version"])
+                for r in session.raw_conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            for sql_file in migration_files:
+                version = int(sql_file.name.split("_", 1)[0])
+                if version in applied:
+                    continue
+                ddl = sql_file.read_text(encoding="utf-8")
+                session.raw_conn.execute(ddl)
+                session.raw_conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (%s, %s)",
+                    (version, sql_file.name),
+                )
+                session.raw_conn.commit()
 
     def close(self) -> None:
         self._pool.close()

@@ -227,6 +227,20 @@ class RealOpsDatabase:
     def close(self) -> None:
         self._adapter.close()
 
+    def _run_read(self, fn):
+        runner = getattr(self._adapter, "run_read", None)
+        if callable(runner):
+            return runner(fn)
+        return fn()
+
+    def ping(self) -> bool:
+        ping_fn = getattr(self._adapter, "ping", None)
+        if callable(ping_fn):
+            return bool(ping_fn())
+        with self._adapter.connection() as conn:
+            conn.execute("SELECT 1")
+            return True
+
     def _seed_defaults(self) -> None:
         with self._adapter.connection(write_tx=True) as conn:
             now = utc_now_iso()
@@ -390,17 +404,20 @@ class RealOpsDatabase:
     def authenticate_user(self, username: str, password: str) -> Optional[dict[str, Any]]:
         from backend.real_ops.auth import verify_password
 
-        with self._adapter.connection() as conn:
-            row = conn.fetchone("SELECT * FROM users WHERE username = ?", (username.strip(),))
-            if not row or not verify_password(password, row["password_hash"]):
-                return None
-            return {
-                "id": row["id"],
-                "username": row["username"],
-                "display_name": row["display_name"],
-                "role": row["role"],
-                "team_id": row["team_id"],
-            }
+        def _op() -> Optional[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                row = conn.fetchone("SELECT * FROM users WHERE username = ?", (username.strip(),))
+                if not row or not verify_password(password, row["password_hash"]):
+                    return None
+                return {
+                    "id": row["id"],
+                    "username": row["username"],
+                    "display_name": row["display_name"],
+                    "role": row["role"],
+                    "team_id": row["team_id"],
+                }
+
+        return self._run_read(_op)
 
     def register_user(
         self,
@@ -447,39 +464,48 @@ class RealOpsDatabase:
             }
 
     def get_user(self, user_id: str) -> Optional[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            row = conn.fetchone(
-                "SELECT id, username, display_name, role, team_id, created_at FROM users WHERE id = ?",
-                (user_id,),
-            )
-            if not row:
-                return None
-            row["created_at"] = to_utc_iso(row["created_at"])
-            return row
+        def _op() -> Optional[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                row = conn.fetchone(
+                    "SELECT id, username, display_name, role, team_id, created_at FROM users WHERE id = ?",
+                    (user_id,),
+                )
+                if not row:
+                    return None
+                row["created_at"] = to_utc_iso(row["created_at"])
+                return row
+
+        return self._run_read(_op)
 
     # ── Supply Centres & Inventory ────────────────────────────────────────
     def list_supply_centres(self) -> list[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            rows = conn.fetchall("SELECT * FROM supply_centres ORDER BY name")
-            for r in rows:
-                r["created_at"] = to_utc_iso(r["created_at"])
-            return rows
+        def _op() -> list[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                rows = conn.fetchall("SELECT * FROM supply_centres ORDER BY name")
+                for r in rows:
+                    r["created_at"] = to_utc_iso(r["created_at"])
+                return rows
+
+        return self._run_read(_op)
 
     def list_inventory(self) -> list[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            rows = conn.fetchall(
-                """
-                SELECT i.id, i.supply_centre_id, s.name AS supply_centre_name,
-                       s.latitude, s.longitude, i.resource, i.available,
-                       i.reserved, i.delivered, i.updated_at
-                FROM inventory_items i
-                JOIN supply_centres s ON s.id = i.supply_centre_id
-                ORDER BY s.name, i.resource
-                """
-            )
-            for r in rows:
-                r["updated_at"] = to_utc_iso(r["updated_at"])
-            return rows
+        def _op() -> list[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                rows = conn.fetchall(
+                    """
+                    SELECT i.id, i.supply_centre_id, s.name AS supply_centre_name,
+                           s.latitude, s.longitude, i.resource, i.available,
+                           i.reserved, i.delivered, i.updated_at
+                    FROM inventory_items i
+                    JOIN supply_centres s ON s.id = i.supply_centre_id
+                    ORDER BY s.name, i.resource
+                    """
+                )
+                for r in rows:
+                    r["updated_at"] = to_utc_iso(r["updated_at"])
+                return rows
+
+        return self._run_read(_op)
 
     def add_inventory_stock(
         self,
@@ -580,14 +606,20 @@ class RealOpsDatabase:
         }
 
     def list_teams(self) -> list[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            rows = conn.fetchall("SELECT * FROM rescue_teams ORDER BY team_name")
-            return [self._row_to_team(r) for r in rows]
+        def _op() -> list[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                rows = conn.fetchall("SELECT * FROM rescue_teams ORDER BY team_name")
+                return [self._row_to_team(r) for r in rows]
+
+        return self._run_read(_op)
 
     def get_team(self, team_id: str) -> Optional[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            row = conn.fetchone("SELECT * FROM rescue_teams WHERE id = ?", (team_id,))
-            return self._row_to_team(row) if row else None
+        def _op() -> Optional[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                row = conn.fetchone("SELECT * FROM rescue_teams WHERE id = ?", (team_id,))
+                return self._row_to_team(row) if row else None
+
+        return self._run_read(_op)
 
     def register_team(
         self,
@@ -839,61 +871,70 @@ class RealOpsDatabase:
             return self._row_to_emergency(row)  # type: ignore[arg-type]
 
     def list_emergencies(self) -> list[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            rows = conn.fetchall(
-                """
-                SELECT * FROM emergency_requests
-                ORDER BY CASE priority
-                    WHEN 'Critical' THEN 0
-                    WHEN 'High' THEN 1
-                    WHEN 'Medium' THEN 2
-                    ELSE 3
-                END, created_at DESC
-                """
-            )
-            return [self._row_to_emergency(r) for r in rows]
+        def _op() -> list[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                rows = conn.fetchall(
+                    """
+                    SELECT * FROM emergency_requests
+                    ORDER BY CASE priority
+                        WHEN 'Critical' THEN 0
+                        WHEN 'High' THEN 1
+                        WHEN 'Medium' THEN 2
+                        ELSE 3
+                    END, created_at DESC
+                    """
+                )
+                return [self._row_to_emergency(r) for r in rows]
+
+        return self._run_read(_op)
 
     def get_emergency(self, emergency_id: str) -> Optional[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            row = conn.fetchone("SELECT * FROM emergency_requests WHERE id = ?", (emergency_id,))
-            return self._row_to_emergency(row) if row else None
+        def _op() -> Optional[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                row = conn.fetchone("SELECT * FROM emergency_requests WHERE id = ?", (emergency_id,))
+                return self._row_to_emergency(row) if row else None
+
+        return self._run_read(_op)
 
     def get_public_tracking_status(self, emergency_id: str) -> Optional[dict[str, Any]]:
         """Return safe status info for reporters without exposing private rescue team GPS coordinates."""
-        with self._adapter.connection() as conn:
-            row = conn.fetchone("SELECT * FROM emergency_requests WHERE id = ?", (emergency_id,))
-            if not row:
-                return None
-            mission = conn.fetchone(
-                """
-                SELECT m.id, m.status, m.assigned_quantity, m.updated_at, m.delivered_at,
-                       t.team_name, t.vehicle_type, s.name AS supply_centre_name
-                FROM missions m
-                JOIN rescue_teams t ON t.id = m.team_id
-                JOIN supply_centres s ON s.id = m.supply_centre_id
-                WHERE m.emergency_id = ? AND m.status != 'Cancelled'
-                ORDER BY m.created_at DESC LIMIT 1
-                """,
-                (emergency_id,),
-            )
-            if mission:
-                mission["updated_at"] = to_utc_iso(mission["updated_at"])
-                mission["delivered_at"] = to_utc_iso(mission["delivered_at"])
-            return {
-                "id": row["id"],
-                "emergency_type": row["emergency_type"],
-                "location_label": row["location_label"],
-                "resource": row["resource"],
-                "quantity": row["quantity"],
-                "delivered_quantity": row["delivered_quantity"],
-                "priority": row["priority"],
-                "priority_disclaimer": "Advisory triage priority only — verified by human relief operators.",
-                "status": row["status"],
-                "ai_reasons": json.loads(row["ai_reasons_json"]),
-                "created_at": to_utc_iso(row["created_at"]),
-                "updated_at": to_utc_iso(row["updated_at"]),
-                "assigned_mission": mission,
-            }
+        def _op() -> Optional[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                row = conn.fetchone("SELECT * FROM emergency_requests WHERE id = ?", (emergency_id,))
+                if not row:
+                    return None
+                mission = conn.fetchone(
+                    """
+                    SELECT m.id, m.status, m.assigned_quantity, m.updated_at, m.delivered_at,
+                           t.team_name, t.vehicle_type, s.name AS supply_centre_name
+                    FROM missions m
+                    JOIN rescue_teams t ON t.id = m.team_id
+                    JOIN supply_centres s ON s.id = m.supply_centre_id
+                    WHERE m.emergency_id = ? AND m.status != 'Cancelled'
+                    ORDER BY m.created_at DESC LIMIT 1
+                    """,
+                    (emergency_id,),
+                )
+                if mission:
+                    mission["updated_at"] = to_utc_iso(mission["updated_at"])
+                    mission["delivered_at"] = to_utc_iso(mission["delivered_at"])
+                return {
+                    "id": row["id"],
+                    "emergency_type": row["emergency_type"],
+                    "location_label": row["location_label"],
+                    "resource": row["resource"],
+                    "quantity": row["quantity"],
+                    "delivered_quantity": row["delivered_quantity"],
+                    "priority": row["priority"],
+                    "priority_disclaimer": "Advisory triage priority only — verified by human relief operators.",
+                    "status": row["status"],
+                    "ai_reasons": json.loads(row["ai_reasons_json"]),
+                    "created_at": to_utc_iso(row["created_at"]),
+                    "updated_at": to_utc_iso(row["updated_at"]),
+                    "assigned_mission": mission,
+                }
+
+        return self._run_read(_op)
 
     # ── Missions & Atomic Inventory Accounting ────────────────────────────
     def _row_to_mission(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -929,39 +970,45 @@ class RealOpsDatabase:
         }
 
     def list_missions(self) -> list[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            rows = conn.fetchall(
-                """
-                SELECT m.*, t.team_name, t.vehicle_type,
-                       s.name AS supply_centre_name,
-                       e.emergency_type, e.location_label AS emergency_location,
-                       e.priority AS emergency_priority, e.latitude AS emergency_lat, e.longitude AS emergency_lon
-                FROM missions m
-                JOIN rescue_teams t ON t.id = m.team_id
-                JOIN supply_centres s ON s.id = m.supply_centre_id
-                JOIN emergency_requests e ON e.id = m.emergency_id
-                ORDER BY m.created_at DESC
-                """
-            )
-            return [self._row_to_mission(r) for r in rows]
+        def _op() -> list[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                rows = conn.fetchall(
+                    """
+                    SELECT m.*, t.team_name, t.vehicle_type,
+                           s.name AS supply_centre_name,
+                           e.emergency_type, e.location_label AS emergency_location,
+                           e.priority AS emergency_priority, e.latitude AS emergency_lat, e.longitude AS emergency_lon
+                    FROM missions m
+                    JOIN rescue_teams t ON t.id = m.team_id
+                    JOIN supply_centres s ON s.id = m.supply_centre_id
+                    JOIN emergency_requests e ON e.id = m.emergency_id
+                    ORDER BY m.created_at DESC
+                    """
+                )
+                return [self._row_to_mission(r) for r in rows]
+
+        return self._run_read(_op)
 
     def get_mission(self, mission_id: str) -> Optional[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            row = conn.fetchone(
-                """
-                SELECT m.*, t.team_name, t.vehicle_type,
-                       s.name AS supply_centre_name,
-                       e.emergency_type, e.location_label AS emergency_location,
-                       e.priority AS emergency_priority, e.latitude AS emergency_lat, e.longitude AS emergency_lon
-                FROM missions m
-                JOIN rescue_teams t ON t.id = m.team_id
-                JOIN supply_centres s ON s.id = m.supply_centre_id
-                JOIN emergency_requests e ON e.id = m.emergency_id
-                WHERE m.id = ?
-                """,
-                (mission_id,),
-            )
-            return self._row_to_mission(row) if row else None
+        def _op() -> Optional[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                row = conn.fetchone(
+                    """
+                    SELECT m.*, t.team_name, t.vehicle_type,
+                           s.name AS supply_centre_name,
+                           e.emergency_type, e.location_label AS emergency_location,
+                           e.priority AS emergency_priority, e.latitude AS emergency_lat, e.longitude AS emergency_lon
+                    FROM missions m
+                    JOIN rescue_teams t ON t.id = m.team_id
+                    JOIN supply_centres s ON s.id = m.supply_centre_id
+                    JOIN emergency_requests e ON e.id = m.emergency_id
+                    WHERE m.id = ?
+                    """,
+                    (mission_id,),
+                )
+                return self._row_to_mission(row) if row else None
+
+        return self._run_read(_op)
 
     def create_mission(
         self,
@@ -1249,24 +1296,27 @@ class RealOpsDatabase:
             return self._row_to_mission(updated)  # type: ignore[arg-type]
 
     def list_activity_logs(self, limit: int = 80) -> list[dict[str, Any]]:
-        with self._adapter.connection() as conn:
-            rows = conn.fetchall(
-                "SELECT * FROM activity_logs ORDER BY id DESC LIMIT ?", (limit,)
-            )
-            return [
-                {
-                    "id": r["id"],
-                    "actor": r["actor"],
-                    "actor_role": r["actor_role"],
-                    "event_type": r["event_type"],
-                    "entity_type": r["entity_type"],
-                    "entity_id": r["entity_id"],
-                    "message": r["message"],
-                    "details": json.loads(r["details_json"]),
-                    "created_at": to_utc_iso(r["created_at"]),
-                }
-                for r in rows
-            ]
+        def _op() -> list[dict[str, Any]]:
+            with self._adapter.connection() as conn:
+                rows = conn.fetchall(
+                    "SELECT * FROM activity_logs ORDER BY id DESC LIMIT ?", (limit,)
+                )
+                return [
+                    {
+                        "id": r["id"],
+                        "actor": r["actor"],
+                        "actor_role": r["actor_role"],
+                        "event_type": r["event_type"],
+                        "entity_type": r["entity_type"],
+                        "entity_id": r["entity_id"],
+                        "message": r["message"],
+                        "details": json.loads(r["details_json"]),
+                        "created_at": to_utc_iso(r["created_at"]),
+                    }
+                    for r in rows
+                ]
+
+        return self._run_read(_op)
 
     def get_snapshot(self) -> dict[str, Any]:
         return {
