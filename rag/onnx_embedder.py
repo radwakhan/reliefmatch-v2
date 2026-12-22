@@ -57,16 +57,26 @@ class OnnxMiniLMEmbedder:
         onnx_candidates: Optional[Sequence[str]] = None,
     ) -> None:
         import onnxruntime as ort
-        from tokenizers import Tokenizer
+        import tokenizers as tk_mod
 
         self.model_name = model_name
         self.max_length = max_length
         self._lock = threading.Lock()
 
         tok_path = _download_cached_first(model_name, "tokenizer.json")
-        self._tokenizer = Tokenizer.from_file(str(tok_path))
-        self._tokenizer.enable_truncation(max_length=self.max_length)
-        self._tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+        tok = tk_mod.Tokenizer.from_file(str(tok_path))
+        if hasattr(tok, "enable_truncation"):
+            # tokenizers 0.19.x - 0.23.x API
+            tok.enable_truncation(max_length=self.max_length)
+            tok.enable_padding(pad_id=0, pad_token="[PAD]")
+            self._tokenizer = tok
+        else:
+            # tokenizers >= 1.0.0 reworked API (editable Tokenizer spec + compile())
+            if hasattr(tk_mod, "set_max_threads"):
+                tk_mod.set_max_threads(1)
+            tok.truncation = tk_mod.Truncation(max_length=self.max_length)
+            tok.padding = tk_mod.Padding(pad_id=0, pad_token="[PAD]")
+            self._tokenizer = tok.compile()
 
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 1

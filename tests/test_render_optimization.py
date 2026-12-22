@@ -96,3 +96,67 @@ def test_onnx_vector_store_initializes_without_importing_torch():
         assert "torch" not in sys.modules
     if not had_st:
         assert "sentence_transformers" not in sys.modules
+
+
+def test_onnx_embedder_dimensions_normalization_truncation_and_v1_fallback(monkeypatch):
+    import numpy as np
+    from rag.onnx_embedder import OnnxMiniLMEmbedder
+
+    emb = OnnxMiniLMEmbedder()
+    short_text = "Emergency drinking water needed"
+    long_text = " ".join(["flood relief medical evacuation water shelter"] * 120)  # > 256 tokens
+    vecs = emb.encode([short_text, long_text, ""])
+
+    assert vecs.shape == (3, 384)
+    assert vecs.dtype == np.float32
+    norms = np.linalg.norm(vecs, axis=1)
+    assert np.allclose(norms, 1.0, atol=1e-4)
+
+    # Verify the tokenizers >= 1.0.0 spec + compile() branch cleanly when enable_truncation is absent
+    import tokenizers as real_tk
+    from types import SimpleNamespace
+
+    captured = {}
+
+    class FakeV1Spec:
+        def __init__(self, inner):
+            self._inner = inner
+            self.truncation = None
+            self.padding = None
+
+        def compile(self):
+            captured["truncation"] = self.truncation
+            captured["padding"] = self.padding
+            captured["compiled"] = True
+            return self._inner
+
+    class FakeV1Module:
+        @staticmethod
+        def set_max_threads(n):
+            captured["threads"] = n
+
+        @staticmethod
+        def Truncation(max_length):
+            return ("Truncation", max_length)
+
+        @staticmethod
+        def Padding(pad_id=0, pad_token="[PAD]"):
+            return ("Padding", pad_id, pad_token)
+
+        class Tokenizer:
+            @staticmethod
+            def from_file(path):
+                inner = real_tk.Tokenizer.from_file(path)
+                inner.enable_truncation(max_length=256)
+                inner.enable_padding(pad_id=0, pad_token="[PAD]")
+                return FakeV1Spec(inner)
+
+    monkeypatch.setitem(sys.modules, "tokenizers", FakeV1Module)
+    emb_v1 = OnnxMiniLMEmbedder()
+    assert captured["compiled"] is True
+    assert captured["threads"] == 1
+    assert captured["truncation"] == ("Truncation", 256)
+    assert captured["padding"] == ("Padding", 0, "[PAD]")
+    vecs_v1 = emb_v1.encode([short_text, long_text, ""])
+    assert vecs_v1.shape == (3, 384)
+    assert np.allclose(vecs_v1, vecs, atol=1e-6)

@@ -1,24 +1,24 @@
 # Lightweight production dependencies for Render Free (512 MB RAM) & Docker deployments.
 # Excludes PyTorch/transformers (replaced by ONNX Runtime RAG), Streamlit, and pandas.
-fastapi
-uvicorn[standard]
-pydantic
-httpx
-websockets
-python-multipart
-python-dotenv
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+pydantic>=2.9.0,<3.0.0
+httpx>=0.27.0,<1.0.0
+websockets>=14.0,<18.0
+python-multipart>=0.0.12,<1.0.0
+python-dotenv>=1.0.0,<2.0.0
 
 # ML + Vector Retrieval (CPU-lightweight)
 numpy>=2.0.0,<2.5.0
 scikit-learn==1.9.1
-joblib>=1.5.0
-pymupdf
-faiss-cpu
-onnxruntime>=1.18.0
-tokenizers>=0.19.0
-huggingface-hub>=0.24.0
-groq
+joblib>=1.5.0,<2.0.0
+pymupdf>=1.24.0,<3.0.0
+faiss-cpu>=1.8.0,<2.0.0
+onnxruntime>=1.18.0,<2.0.0
+tokenizers>=0.20.0,<1.0.0
+huggingface-hub>=0.24.0,<3.0.0
+groq>=0.11.0,<2.0.0
 
 # PostgreSQL production driver
-psycopg[binary]>=3.2.0
-psycopg-pool>=3.2.0
+psycopg[binary]>=3.2.0,<4.0.0
+psycopg-pool>=3.2.0,<4.0.0
