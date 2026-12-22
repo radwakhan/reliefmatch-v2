@@ -91,9 +91,14 @@ class VectorStore:
     # ----- embeddings -----
     def _get_embedder(self):
         if self._embedder is None:
-            from sentence_transformers import SentenceTransformer
+            try:
+                from rag.onnx_embedder import OnnxMiniLMEmbedder
 
-            self._embedder = SentenceTransformer(self.model_name)
+                self._embedder = OnnxMiniLMEmbedder(self.model_name)
+            except ImportError:
+                from sentence_transformers import SentenceTransformer
+
+                self._embedder = SentenceTransformer(self.model_name)
         return self._embedder
 
     def _embed(self, texts):

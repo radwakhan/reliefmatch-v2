@@ -1,4 +1,4 @@
-# ReliefMatch V2 — Free-Tier Cloud Deployment Guide (Hugging Face Spaces + Neon PostgreSQL)
+# ReliefMatch V2 — Free-Tier Cloud Deployment Guide (Render 512 MB Docker / Hugging Face Spaces + Neon PostgreSQL)
 
 > **Academic Prototype Notice**: ReliefMatch is an academic disaster relief coordination prototype, **not** a certified public emergency dispatch service. Do not rely on it for life-safety operations without local emergency authorities.
 
@@ -6,13 +6,18 @@
 
 ## 1. Architecture Overview
 
-- **Compute & Frontend/Backend Serving**: Hugging Face Docker Space (CPU Basic: 2 vCPU, 16 GB RAM — free, no credit card, serves HTTPS and WSS automatically on port `7860`).
+- **Compute & Frontend/Backend Serving**:
+  - **Render Free Web Service (Docker)**: 512 MB RAM / 0.1 CPU (free, no credit card, serves HTTPS and WSS automatically on Render's injected `$PORT`).
+  - **Alternative — Hugging Face Docker Space**: CPU Basic (2 vCPU, 16 GB RAM — free, port `7860`).
 - **Persistent Database**: Neon Serverless PostgreSQL (Free Tier — 0.5 GB storage, branching for `testing` vs `production`).
 - **LLM Synthesis (Optional)**: Groq API free tier (`GROQ_API_KEY`); if omitted or unavailable, Knowledge Assistant automatically falls back to FAISS PDF passage retrieval.
 - **Map & Road Routing**: MapLibre GL JS (CARTO Dark / OSM / Satellite public tiles) + public OpenStreetMap OSRM (`router.project-osrm.org`, with geodesic fallback and closure disclaimer).
 
-Why 16 GB RAM (Hugging Face Spaces) instead of 512 MB containers:
-- Measured backend + ML working-set memory is `~208 MB`, whereas loading `torch` + `sentence-transformers` + FAISS for Knowledge Assistant RAG brings WorkingSet RSS to **`~652 MB`** (`1.99 GB` committed virtual bytes). A 512 MB container will OOM when RAG is queried; Hugging Face Docker Spaces' 16 GB free RAM accommodates the full stack comfortably.
+### Memory Optimization for 512 MB Containers
+- Production runtime uses `requirements-render.txt`, removing `torch`, `sentence-transformers`, `transformers`, `pandas`, and `streamlit`.
+- RAG semantic retrieval runs on **`OnnxMiniLMEmbedder`** (`onnxruntime` + `tokenizers` + quantized `onnx/model_quint8_avx2.onnx` / ARM64 equivalent, ~23 MB weights) with 1 thread and CPU memory arena disabled, preserving 384-dim L2-normalized FAISS compatibility (`vector_index/`).
+- Backend CSV parsing (`import-csv`, `classify-sample`, `classify-batch-csv`) uses Python's standard `csv` module instead of eager `pandas` imports, and concurrency semaphores cap simultaneous heavy AI requests.
+- **Caveat**: Windows working-set RAM is not identical to Linux container cgroup RSS (`docker` CLI is not available on this host for local Linux container profiling). Keep `RELIEF_ONNX_MODEL_FILE` unset for default INT8 (`~23 MB`), or set `RELIEF_ONNX_MODEL_FILE=onnx/model.onnx` on higher-RAM hosts if exact FP32 scoring is preferred.
 
 ---
 
@@ -50,11 +55,24 @@ Configure these in **Hugging Face Space → Settings → Variables and Secrets**
 | `RELIEF_BOOTSTRAP_OPERATOR_PASSWORD` | Secret | Initial setup | Strong initial operator password (rotate or unset after setup) |
 | `RELIEF_ENV` | Variable | **Yes** (`production`) | Enforces prod secret validation, HSTS, strict CORS, and blocks demo seeding |
 | `RELIEF_SEED_DEMO_ACCOUNTS` | Variable | Must be `false`/unset | Public demo passwords are disabled automatically in production |
-| `PORT` | Variable | `7860` | Default Hugging Face Spaces HTTP port |
+| `FORWARDED_ALLOW_IPS` | Variable | Optional (default CIDRs) | Trusted proxy CIDRs for `--proxy-headers` (`127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10`); never use `*` publicly |
+| `PORT` | Variable | Render auto / `7860` | Render injects `PORT` dynamically (e.g. `10000`); HF Spaces defaults to `7860` |
 
 ---
 
-## 4. Hugging Face Docker Space Deployment Steps
+## 4. Render Free Docker Deployment Steps
+
+1. Verify `git status` excludes `.env`, `frontend/certs/`, and `data/*.db`, and push `reliefmatch-production`.
+2. In **Render Dashboard → New → Web Service**:
+   - Connect your GitHub repository (`reliefmatch-production` branch) and choose **Runtime: Docker**.
+   - Select the **Free** instance type (512 MB RAM; no credit card required).
+   - Health Check Path: `/api/health`.
+3. Add the **Environment Variables** from Section 3 (`DATABASE_URL`, `RELIEF_AUTH_SECRET`, `RELIEF_ENV=production`, `RELIEF_BOOTSTRAP_OPERATOR_USER`, `RELIEF_BOOTSTRAP_OPERATOR_PASSWORD`, and optional `GROQ_API_KEY`). Render also sets `RENDER=true` and `PORT` automatically.
+4. Deploy and verify `https://<your-service>.onrender.com/api/health` returns `"database_backend": "postgresql"`.
+
+> **Free-Tier Sleep, Cold Starts & In-Memory Simulation**: Render Free services spin down after ~15 minutes of inactivity. First wake takes ~10–30 seconds (the React `dist/` bundle and ~23 MB quantized ONNX model are pre-baked inside the Docker image). Real Operations emergencies, missions, inventory, GPS updates, and audit logs persist across restarts in **Neon PostgreSQL**, whereas the in-memory Robotics Simulation resets to tick `0` (single Uvicorn worker `--workers 1` keeps simulation state consistent).
+
+## 5. Alternative: Hugging Face Docker Space Deployment Steps
 
 1. Push the clean `reliefmatch-production` branch (verify `git status` excludes `.env`, `frontend/certs/`, and `data/*.db`).
 2. Create a new **Space** on Hugging Face:

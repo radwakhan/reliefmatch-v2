@@ -17,7 +17,11 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=True)
 
 from backend.real_ops.auth import validate_auth_secret, verify_ws_token
 from backend.real_ops.db import RealOpsDatabase
-from backend.real_ops.rate_limit import TokenRedactionFilter, is_production_env
+from backend.real_ops.rate_limit import (
+    TokenRedactionFilter,
+    is_production_env,
+    is_trusted_proxy,
+)
 from backend.real_ops.ws_manager import RealOpsWSManager
 from backend.routes import analytics, emergencies, knowledge, real_ops, resources, robotics, simulation
 from backend.services.simulation_manager import SimulationManager
@@ -110,7 +114,13 @@ async def security_and_payload_middleware(request: Request, call_next):
     response.headers.setdefault(
         "Permissions-Policy", "geolocation=(self), camera=(), microphone=()"
     )
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    peer = request.client.host if request.client and request.client.host else None
+    forwarded_proto = (
+        request.headers.get("x-forwarded-proto", "")
+        if (os.getenv("RELIEF_TRUST_PROXY", "true").strip().lower() in ("1", "true", "yes") and is_trusted_proxy(peer))
+        else ""
+    )
+    proto = (forwarded_proto or request.url.scheme or "").lower()
     if proto == "https":
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"

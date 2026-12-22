@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -12,6 +13,10 @@ from typing import Optional
 
 from fastapi import HTTPException, Request, status
 
+_DEFAULT_TRUSTED_PROXY_IPS = (
+    "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"
+)
+
 
 def is_production_env() -> bool:
     """Detect explicit production or cloud-hosted execution environments."""
@@ -20,7 +25,7 @@ def is_production_env() -> bool:
     env = (os.getenv("RELIEF_ENV") or os.getenv("ENV") or "").strip().lower()
     if env in ("production", "prod"):
         return True
-    if os.getenv("SPACE_ID"):  # Hugging Face Spaces
+    if os.getenv("SPACE_ID") or os.getenv("RENDER"):  # Hugging Face Spaces / Render
         return True
     return False
 
@@ -30,15 +35,76 @@ def rate_limiting_enabled() -> bool:
     return flag not in ("0", "false", "no", "off")
 
 
+def _trusted_proxy_entries() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    raw = (
+        os.getenv("RELIEF_TRUSTED_PROXY_IPS")
+        or os.getenv("FORWARDED_ALLOW_IPS")
+        or _DEFAULT_TRUSTED_PROXY_IPS
+    )
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in raw.split(","):
+        token = item.strip()
+        if not token or token == "*":
+            continue
+        try:
+            nets.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _parse_ip_token(raw: str) -> Optional[str]:
+    token = raw.strip()
+    if not token:
+        return None
+    if token.startswith("["):
+        end = token.find("]")
+        if end != -1:
+            token = token[1:end]
+    elif token.count(":") == 1 and "." in token:
+        token = token.rsplit(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(token))
+    except ValueError:
+        return None
+
+
+def is_trusted_proxy(host: Optional[str]) -> bool:
+    if not host:
+        return False
+    cleaned = host.strip()
+    if cleaned == "testclient" and os.getenv("PYTEST_CURRENT_TEST"):
+        return True
+    parsed = _parse_ip_token(cleaned)
+    if not parsed:
+        return False
+    addr = ipaddress.ip_address(parsed)
+    return any(addr in net for net in _trusted_proxy_entries())
+
+
 def get_client_ip(request: Request) -> str:
+    """Resolve real client IP while resisting X-Forwarded-For spoofing.
+
+    Only inspects X-Forwarded-For when the immediate TCP peer (or ASGI test client)
+    is a configured trusted proxy, and walks hops right-to-left to select the
+    rightmost untrusted IP appended by the edge/platform proxy.
+    """
+    peer = (request.client.host if request.client and request.client.host else "").strip()
     trust_proxy = os.getenv("RELIEF_TRUST_PROXY", "true").strip().lower() in ("1", "true", "yes")
-    if trust_proxy:
+    if not trust_proxy:
+        return peer or "unknown"
+
+    if not peer or is_trusted_proxy(peer):
         fwd = request.headers.get("x-forwarded-for", "").strip()
         if fwd:
-            return fwd.split(",")[0].strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+            parsed_hops = [ip for part in fwd.split(",") if (ip := _parse_ip_token(part))]
+            for ip in reversed(parsed_hops):
+                if not is_trusted_proxy(ip):
+                    return ip
+            if parsed_hops:
+                return parsed_hops[0]
+
+    return peer or "unknown"
 
 
 class SlidingWindowLimiter:

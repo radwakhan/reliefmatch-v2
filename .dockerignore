@@ -1,30 +1,59 @@
 # Version control & editor artifacts
 .git/
 .gitignore
+.gitattributes
 .vscode/
+.idea/
 
-# Secrets, certificates, and local databases (NEVER package into container image)
+# Secrets, environment files, certificates, and private keys (NEVER bake into image)
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
 frontend/certs/
-data/*.db
-data/*.db-*
+**/*.pem
+**/*.key
+**/*.crt
+**/*.cer
+**/*.p12
+**/*.pfx
+**/*.jks
+
+# Local databases & runtime data (PostgreSQL is external; local SQLite stays excluded)
+data/
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite-*
+
+# Locally generated vector index (rebuilt cleanly inside Docker using ONNX embedder)
+vector_index/
 
 # Python environments & caches
 venv/
 .venv/
-__pycache__/
-*.pyc
+env/
+**/__pycache__/
+**/*.py[cod]
 *.pyo
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # Frontend build outputs & dev dependencies (rebuilt cleanly in Stage 1)
 frontend/node_modules/
 frontend/dist/
 
-# Tests, logs, & Streamlit-only backup/docs
+# Tests, standalone test scripts, logs, & non-runtime docs/backups
 tests/
+test_*.py
 *.log
+logs/
+scratch/
 app.py
 DEPLOYMENT.md
+*.md

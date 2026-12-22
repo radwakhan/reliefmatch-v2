@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, Request
 
 from backend.real_ops.auth import require_roles
@@ -27,4 +29,4 @@ async def knowledge_status():
 @router.post("/ask")
 async def ask_knowledge(payload: KnowledgeAskRequest, request: Request):
     api_rate_limiter.check(f"rag_ask:{get_client_ip(request)}", limit=20, window_seconds=60)
-    return ask_knowledge_assistant(payload.question, top_k=payload.top_k)
+    return await asyncio.to_thread(ask_knowledge_assistant, payload.question, top_k=payload.top_k)

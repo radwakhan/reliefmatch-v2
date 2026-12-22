@@ -186,3 +186,50 @@ def test_token_log_redaction_filter():
     assert "super.secret.sig" not in rec.msg
     assert "another.secret.tok" not in rec.msg
     assert "[REDACTED]" in rec.msg
+
+
+def test_forwarded_ip_spoofing_resistance_and_docker_audit():
+    from types import SimpleNamespace
+    from uvicorn.middleware.proxy_headers import _TrustedHosts
+    from backend.real_ops.rate_limit import get_client_ip
+
+    # Spoofed leftmost X-Forwarded-For must NOT override the real client IP appended by proxy
+    req_from_proxy = SimpleNamespace(
+        client=SimpleNamespace(host="10.20.30.40"),
+        headers={"x-forwarded-for": "203.0.113.99, 198.51.100.42, 10.0.0.5"},
+    )
+    assert get_client_ip(req_from_proxy) == "198.51.100.42"
+
+    # Untrusted direct client cannot spoof X-Forwarded-For at all
+    req_direct = SimpleNamespace(
+        client=SimpleNamespace(host="198.51.100.77"),
+        headers={"x-forwarded-for": "203.0.113.99"},
+    )
+    assert get_client_ip(req_direct) == "198.51.100.77"
+
+    # Uvicorn _TrustedHosts with Dockerfile's CIDR list strips internal proxy hops right-to-left
+    trusted = _TrustedHosts("127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10")
+    assert "10.20.30.40" in trusted
+    assert "100.64.12.8" in trusted
+    assert "198.51.100.42" not in trusted
+    assert trusted.get_trusted_client_address("203.0.113.99, 198.51.100.42, 100.64.12.8") == (
+        "198.51.100.42",
+        0,
+    )
+
+    root = Path(__file__).resolve().parent.parent
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
+
+    # Dockerfile must NOT COPY untracked/missing files or use wildcard proxy trust
+    assert "COPY vector_index/" not in dockerfile
+    assert "HumAID_sample_50.csv" not in dockerfile
+    assert "--forwarded-allow-ips='*'" not in dockerfile
+    assert '--forwarded-allow-ips="*"' not in dockerfile
+    assert "VectorStore().load_or_build()" in dockerfile
+    assert "requirements-render.txt" in dockerfile
+
+    # .dockerignore must exclude secrets, certs, local DBs, and local vector_index
+    for expected in ("**/.env", "frontend/certs/", "**/*.pem", "**/*.key", "**/*.db", "vector_index/", "data/"):
+        assert expected in dockerignore
+

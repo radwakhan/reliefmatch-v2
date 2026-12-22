@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import os
+import threading
+from collections import Counter
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 
-import pandas as pd
 from dotenv import load_dotenv
 
 from smart_priority import assess_request, classify_batch, ml_status, pretty_category
@@ -20,6 +23,9 @@ load_dotenv(ENV_PATH, override=True)
 
 _rag_engine_instance = None
 _rag_init_error: Optional[str] = None
+_rag_init_lock = threading.Lock()
+_rag_query_semaphore = threading.BoundedSemaphore(2)
+_ml_batch_semaphore = threading.BoundedSemaphore(1)
 
 
 def get_ml_service_status() -> dict[str, Any]:
@@ -47,38 +53,55 @@ def classify_single_message(message: str) -> dict[str, Any]:
         return {"available": False, "message": str(exc), "result": None}
 
 
-def classify_messages_dataframe(df: pd.DataFrame, max_rows: int = 1000) -> dict[str, Any]:
+def _is_nonempty(val: Any) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, float) and val != val:  # NaN check without pandas/math
+        return False
+    return str(val).strip() != "" and str(val).strip().lower() != "nan"
+
+
+def classify_messages_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    columns: Optional[set[str]] = None,
+    max_rows: int = 1000,
+) -> dict[str, Any]:
     ready, reason = ml_status()
     if not ready:
         return {"available": False, "message": reason}
-    if "tweet_text" not in df.columns:
+
+    col_set = set(columns) if columns is not None else (set(records[0].keys()) if records else set())
+    if "tweet_text" not in col_set:
         raise ValueError("CSV must contain a 'tweet_text' column.")
 
-    clean = df.dropna(subset=["tweet_text"]).reset_index(drop=True)
-    truncated = len(clean) > max_rows
+    clean_rows = [r for r in records if _is_nonempty(r.get("tweet_text"))]
+    truncated = len(clean_rows) > max_rows
     if truncated:
-        clean = clean.head(max_rows)
+        clean_rows = clean_rows[:max_rows]
 
-    preds = classify_batch(clean["tweet_text"].astype(str).tolist())
-    has_labels = "class_label" in clean.columns
+    with _ml_batch_semaphore:
+        preds = classify_batch([str(r["tweet_text"]) for r in clean_rows])
+
+    has_labels = "class_label" in col_set
+    has_event = "event" in col_set
 
     rows = []
     category_counts: dict[str, int] = {}
+    confusion_counts: Counter[tuple[str, str]] = Counter()
+    human_labels_seen: set[str] = set()
+    ai_labels_seen: set[str] = set()
     confident_total = 0
     confident_correct = 0
     flagged_total = 0
     flagged_correct = 0
     total_correct = 0
 
-    for idx, row in clean.iterrows():
-        pred = preds[idx]
+    for row, pred in zip(clean_rows, preds):
         ai_label = pred["label"]
         category_counts[ai_label] = category_counts.get(ai_label, 0) + 1
-        human_label = (
-            pretty_category(row["class_label"])
-            if has_labels and pd.notna(row["class_label"])
-            else None
-        )
+        raw_lbl = row.get("class_label") if has_labels else None
+        human_label = pretty_category(raw_lbl) if _is_nonempty(raw_lbl) else None
         correct = (human_label == ai_label) if human_label else None
         if correct is True:
             total_correct += 1
@@ -91,10 +114,16 @@ def classify_messages_dataframe(df: pd.DataFrame, max_rows: int = 1000) -> dict[
             if correct is True:
                 confident_correct += 1
 
+        if has_labels and human_label is not None:
+            human_labels_seen.add(human_label)
+            ai_labels_seen.add(ai_label)
+            confusion_counts[(human_label, ai_label)] += 1
+
+        raw_evt = row.get("event") if has_event else None
         rows.append(
             {
                 "tweet": str(row["tweet_text"]),
-                "event": str(row["event"]) if "event" in clean.columns and pd.notna(row["event"]) else "",
+                "event": str(raw_evt) if _is_nonempty(raw_evt) else "",
                 "human_label": human_label,
                 "ai_category": ai_label,
                 "confidence": round(float(pred["confidence"]), 4),
@@ -105,19 +134,15 @@ def classify_messages_dataframe(df: pd.DataFrame, max_rows: int = 1000) -> dict[
         )
 
     confusion = []
-    labels = []
-    if has_labels:
-        res_df = pd.DataFrame(rows)
-        table = pd.crosstab(res_df["human_label"], res_df["ai_category"])
-        labels = sorted(set(table.index) | set(table.columns))
-        table = table.reindex(index=labels, columns=labels, fill_value=0)
+    labels = sorted(human_labels_seen | ai_labels_seen) if has_labels and rows else []
+    if labels:
         for h_lbl in labels:
             for a_lbl in labels:
                 confusion.append(
                     {
                         "human_label": h_lbl,
                         "ai_category": a_lbl,
-                        "count": int(table.loc[h_lbl, a_lbl]),
+                        "count": int(confusion_counts.get((h_lbl, a_lbl), 0)),
                     }
                 )
 
@@ -149,17 +174,31 @@ def classify_messages_dataframe(df: pd.DataFrame, max_rows: int = 1000) -> dict[
     }
 
 
+def classify_messages_dataframe(df: Any, max_rows: int = 1000) -> dict[str, Any]:
+    cols = {str(c) for c in df.columns}
+    records = df.to_dict(orient="records")
+    return classify_messages_records(records, columns=cols, max_rows=max_rows)
+
+
+def classify_messages_csv_bytes(raw: bytes, max_rows: int = 1000) -> dict[str, Any]:
+    text = raw.decode("utf-8-sig", errors="replace")
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    cols = {c for c in (reader.fieldnames or []) if c is not None}
+    records = list(reader)
+    return classify_messages_records(records, columns=cols, max_rows=max_rows)
+
+
 def classify_sample_dataset() -> dict[str, Any]:
     if not SAMPLE_TWEETS_PATH.exists():
         raise FileNotFoundError(f"Sample dataset not found at {SAMPLE_TWEETS_PATH}")
-    df = pd.read_csv(SAMPLE_TWEETS_PATH)
-    return classify_messages_dataframe(df)
+    return classify_messages_csv_bytes(SAMPLE_TWEETS_PATH.read_bytes())
 
 
 def load_uipath_sample_rows() -> list[dict[str, Any]]:
     if not UIPATH_SAMPLE_PATH.exists():
         raise FileNotFoundError("uipath_incoming_emergencies.csv not found.")
-    return pd.read_csv(UIPATH_SAMPLE_PATH).to_dict(orient="records")
+    with UIPATH_SAMPLE_PATH.open("r", encoding="utf-8-sig", newline="") as handle:
+        return list(csv.DictReader(handle))
 
 
 def get_knowledge_status() -> dict[str, Any]:
@@ -180,12 +219,14 @@ def ask_knowledge_assistant(question: str, top_k: int = 5) -> dict[str, Any]:
     load_dotenv(ENV_PATH, override=True)
 
     if _rag_engine_instance is None and _rag_init_error is None:
-        try:
-            from rag.rag_engine import RAGEngine
+        with _rag_init_lock:
+            if _rag_engine_instance is None and _rag_init_error is None:
+                try:
+                    from rag.rag_engine import RAGEngine
 
-            _rag_engine_instance = RAGEngine().prepare()
-        except Exception as exc:
-            _rag_init_error = f"{type(exc).__name__}"
+                    _rag_engine_instance = RAGEngine().prepare()
+                except Exception as exc:
+                    _rag_init_error = f"{type(exc).__name__}"
 
     if _rag_engine_instance is None:
         return {
@@ -204,7 +245,8 @@ def ask_knowledge_assistant(question: str, top_k: int = 5) -> dict[str, Any]:
     if _rag_engine_instance._client is None and os.getenv("GROQ_API_KEY", "").strip():
         _rag_engine_instance.model = os.getenv("GROQ_MODEL", _rag_engine_instance.model)
 
-    result = _rag_engine_instance.ask(question.strip(), top_k=top_k)
+    with _rag_query_semaphore:
+        result = _rag_engine_instance.ask(question.strip(), top_k=top_k)
     return {
         "available": True,
         "answer": result["answer"],

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import csv
 import io
 
-import pandas as pd
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
 from backend.real_ops.auth import require_roles
@@ -17,7 +18,7 @@ from backend.schemas import (
 )
 from backend.services.intelligence_service import (
     assess_emergency_priority,
-    classify_messages_dataframe,
+    classify_messages_csv_bytes,
     classify_sample_dataset,
     classify_single_message,
     get_ml_service_status,
@@ -61,7 +62,7 @@ async def classify_message(payload: MessageClassifyRequest):
 @router.get("/classify-sample")
 async def classify_humaid_sample():
     try:
-        return classify_sample_dataset()
+        return await asyncio.to_thread(classify_sample_dataset)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -78,8 +79,7 @@ async def classify_batch_csv(request: Request, file: UploadFile = File(...)):
     if len(raw) > MAX_CSV_BYTES:
         raise HTTPException(status_code=413, detail="CSV file exceeds maximum 2 MB limit.")
     try:
-        df = pd.read_csv(io.BytesIO(raw))
-        return classify_messages_dataframe(df)
+        return await asyncio.to_thread(classify_messages_csv_bytes, raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -135,18 +135,21 @@ async def import_uipath_csv(
     if len(raw) > MAX_CSV_BYTES:
         raise HTTPException(status_code=413, detail="CSV file exceeds maximum 2 MB limit.")
     try:
-        df = pd.read_csv(io.BytesIO(raw))
+        text = raw.decode("utf-8-sig", errors="replace")
+        reader = csv.DictReader(io.StringIO(text, newline=""))
+        fieldnames = {c for c in (reader.fieldnames or []) if c is not None}
+        if not REQUIRED_UIPATH_COLS.issubset(fieldnames):
+            missing = sorted(REQUIRED_UIPATH_COLS - fieldnames)
+            raise HTTPException(
+                status_code=400,
+                detail=f"Missing required UiPath CSV columns: {', '.join(missing)}",
+            )
+        rows = list(reader)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not read CSV: {exc}") from exc
 
-    if not REQUIRED_UIPATH_COLS.issubset(set(df.columns)):
-        missing = sorted(REQUIRED_UIPATH_COLS - set(df.columns))
-        raise HTTPException(
-            status_code=400,
-            detail=f"Missing required UiPath CSV columns: {', '.join(missing)}",
-        )
-
-    rows = df.to_dict(orient="records")
     result = await manager.import_csv_rows(rows, auto_dispatch=auto_dispatch)
     if not result["imported"] and result["rejected"]:
         raise HTTPException(
