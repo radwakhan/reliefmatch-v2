@@ -158,6 +158,7 @@ export default function RealOpsMap({
   heightClass = "h-[500px]",
 }) {
   const containerRef = useRef(null);
+  const mountedRef = useRef(false);
   const mapRef = useRef(null);
   const mapReadyRef = useRef(false);
   const domMarkersRef = useRef({
@@ -168,6 +169,7 @@ export default function RealOpsMap({
   });
   const styleFallbackRef = useRef(false);
   const lastCenterRef = useRef(null);
+  const prevBaseStyleRef = useRef("dark");
 
   const [baseStyle, setBaseStyle] = useState("dark");
   const [tileError, setTileError] = useState(null);
@@ -189,52 +191,80 @@ export default function RealOpsMap({
   const routesRef = useRef(routesGeoJson);
   routesRef.current = routesGeoJson;
 
+  const clearAllDomMarkers = () => {
+    const store = domMarkersRef.current;
+    for (const key of ["centres", "emergencies", "teams"]) {
+      const markerMap = store[key];
+      if (markerMap instanceof Map) {
+        markerMap.forEach((entry) => {
+          if (entry?.el) {
+            entry.el.onclick = null;
+          }
+          entry?.marker?.remove();
+        });
+        markerMap.clear();
+      }
+    }
+    if (store.picked) {
+      store.picked.remove();
+      store.picked = null;
+    }
+  };
+
   const syncRouteLayer = () => {
     const map = mapRef.current;
-    if (!map || !mapReadyRef.current) return;
-    if (!map.getSource("real-routes-src")) {
-      map.addSource("real-routes-src", {
-        type: "geojson",
-        data: routesRef.current,
-      });
-      map.addLayer({
-        id: "real-routes-casing",
-        type: "line",
-        source: "real-routes-src",
-        paint: {
-          "line-color": "#090D12",
-          "line-width": ["case", ["==", ["get", "selected"], 1], 7, 5],
-          "line-opacity": 0.92,
-        },
-        layout: { "line-cap": "round", "line-join": "round" },
-      });
-      map.addLayer({
-        id: "real-routes-line",
-        type: "line",
-        source: "real-routes-src",
-        paint: {
-          "line-color": [
-            "case",
-            ["==", ["get", "fallback"], 1],
-            "#F59E0B",
-            ["==", ["get", "selected"], 1],
-            "#00C2A8",
-            "#38BDF8",
-          ],
-          "line-width": ["case", ["==", ["get", "selected"], 1], 4, 2.75],
-          "line-dasharray": [2, 1.5],
-          "line-opacity": 0.96,
-        },
-        layout: { "line-cap": "round", "line-join": "round" },
-      });
-    } else {
-      map.getSource("real-routes-src").setData(routesRef.current);
+    if (!mountedRef.current || !map || !mapReadyRef.current) return;
+    try {
+      if (!map.getStyle()) return;
+      if (!map.getSource("real-routes-src")) {
+        map.addSource("real-routes-src", {
+          type: "geojson",
+          data: routesRef.current,
+        });
+        map.addLayer({
+          id: "real-routes-casing",
+          type: "line",
+          source: "real-routes-src",
+          paint: {
+            "line-color": "#090D12",
+            "line-width": ["case", ["==", ["get", "selected"], 1], 7, 5],
+            "line-opacity": 0.92,
+          },
+          layout: { "line-cap": "round", "line-join": "round" },
+        });
+        map.addLayer({
+          id: "real-routes-line",
+          type: "line",
+          source: "real-routes-src",
+          paint: {
+            "line-color": [
+              "case",
+              ["==", ["get", "fallback"], 1],
+              "#F59E0B",
+              ["==", ["get", "selected"], 1],
+              "#00C2A8",
+              "#38BDF8",
+            ],
+            "line-width": ["case", ["==", ["get", "selected"], 1], 4, 2.75],
+            "line-dasharray": [2, 1.5],
+            "line-opacity": 0.96,
+          },
+          layout: { "line-cap": "round", "line-join": "round" },
+        });
+      } else {
+        map.getSource("real-routes-src").setData(routesRef.current);
+      }
+    } catch {
+      // Ignore transient style-reload errors while style is switching
     }
   };
 
   // Initialize MapLibre once — never recreate on WebSocket updates
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return undefined;
+    mountedRef.current = true;
+    styleFallbackRef.current = false;
+    prevBaseStyleRef.current = baseStyleRef.current;
     maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
     const initialCenter = centerOn
@@ -245,7 +275,7 @@ export default function RealOpsMap({
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: getMapStyle("dark"),
+      style: getMapStyle(baseStyleRef.current),
       center: initialCenter,
       zoom: pickerMode ? 12.6 : 11.7,
       pitch: 0,
@@ -259,6 +289,7 @@ export default function RealOpsMap({
     );
 
     const handleReady = () => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       mapReadyRef.current = true;
       setTileError(null);
       if (baseStyleRef.current === "dark") {
@@ -270,9 +301,11 @@ export default function RealOpsMap({
     map.on("load", handleReady);
     map.on("style.load", handleReady);
     map.on("zoom", () => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       setCompactLabels(map.getZoom() < 11.5);
     });
     map.on("error", (ev) => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       const msg = ev?.error?.message || "";
       if (!styleFallbackRef.current && baseStyleRef.current === "dark" && msg.includes("Failed")) {
         styleFallbackRef.current = true;
@@ -282,6 +315,7 @@ export default function RealOpsMap({
     });
 
     map.on("click", (ev) => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       if (pickerModeRef.current && pickerCallbackRef.current) {
         pickerCallbackRef.current({
           latitude: Number(ev.lngLat.lat.toFixed(6)),
@@ -293,6 +327,7 @@ export default function RealOpsMap({
     });
 
     const ro = new ResizeObserver(() => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       map.resize();
     });
     ro.observe(containerRef.current);
@@ -300,33 +335,32 @@ export default function RealOpsMap({
     mapRef.current = map;
 
     return () => {
+      mountedRef.current = false;
       ro.disconnect();
-      Object.values(domMarkersRef.current).forEach((collection) => {
-        if (collection instanceof Map) {
-          collection.forEach((m) => m.remove());
-          collection.clear();
-        } else if (collection) {
-          collection.remove();
-        }
-      });
-      map.remove();
+      clearAllDomMarkers();
       mapRef.current = null;
       mapReadyRef.current = false;
+      map.remove();
     };
   }, []);
 
   // Ensure resize happens immediately when fullscreen toggles
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
-    const t = setTimeout(() => map.resize(), 60);
+    if (!map) return undefined;
+    const t = setTimeout(() => {
+      if (mountedRef.current && mapRef.current === map) {
+        map.resize();
+      }
+    }, 60);
     return () => clearTimeout(t);
   }, [isFullscreen]);
 
-  // Switch basemap style cleanly
+  // Switch basemap style cleanly (skip redundant setStyle on initial mount)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || prevBaseStyleRef.current === baseStyle) return;
+    prevBaseStyleRef.current = baseStyle;
     mapReadyRef.current = false;
     map.setStyle(getMapStyle(baseStyle));
   }, [baseStyle]);
@@ -352,7 +386,7 @@ export default function RealOpsMap({
   // Sync DOM markers: Supply Centres, Emergencies, Rescue Teams (consistent freshness), Picked Pin
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !mountedRef.current) return;
 
     // 1. Supply Centres
     const centreMarkers = domMarkersRef.current.centres;
@@ -386,6 +420,7 @@ export default function RealOpsMap({
     }
     for (const [id, entry] of centreMarkers.entries()) {
       if (!validCentreIds.has(id)) {
+        if (entry?.el) entry.el.onclick = null;
         entry.marker.remove();
         centreMarkers.delete(id);
       }
@@ -445,6 +480,7 @@ export default function RealOpsMap({
     }
     for (const [id, entry] of emMarkers.entries()) {
       if (!validEmIds.has(id)) {
+        if (entry?.el) entry.el.onclick = null;
         entry.marker.remove();
         emMarkers.delete(id);
       }
@@ -509,6 +545,7 @@ export default function RealOpsMap({
     }
     for (const [id, entry] of teamMarkers.entries()) {
       if (!validTeamIds.has(id)) {
+        if (entry?.el) entry.el.onclick = null;
         entry.marker.remove();
         teamMarkers.delete(id);
       }

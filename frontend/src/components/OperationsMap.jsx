@@ -215,6 +215,7 @@ export default function OperationsMap({
 }) {
   const wrapperRef = useRef(null);
   const mapContainerRef = useRef(null);
+  const mountedRef = useRef(false);
   const mapRef = useRef(null);
   const styleReadyRef = useRef(false);
   const inFlightCellsRef = useRef(new Set());
@@ -596,36 +597,42 @@ export default function OperationsMap({
   };
 
   const syncGeoJsonData = (map) => {
-    if (!map) return;
-    if (!map.getSource("routes")) {
-      if (map.getStyle()) ensureSourcesAndLayers(map);
-      if (!map.getSource("routes")) return;
-    }
-    const current = stateRef.current;
-    if (!current?.grid) return;
+    if (!map || !mountedRef.current || mapRef.current !== map) return;
+    try {
+      if (!map.getSource("routes")) {
+        if (map.getStyle()) ensureSourcesAndLayers(map);
+        if (!map.getSource("routes")) return;
+      }
+      const current = stateRef.current;
+      if (!current?.grid) return;
 
-    const now = performance.now();
-    const newSet = new Set();
-    for (const [k, exp] of Object.entries(newObstaclesRef.current)) {
-      if (exp > now) newSet.add(k);
-    }
+      const now = performance.now();
+      const newSet = new Set();
+      for (const [k, exp] of Object.entries(newObstaclesRef.current)) {
+        if (exp > now) newSet.add(k);
+      }
 
-    map.getSource("hazards")?.setData(buildHazardsGeoJson(current));
-    map.getSource("obstacles")?.setData(buildObstaclesGeoJson(current, newSet));
-    map.getSource("routes")?.setData(buildRoutesGeoJson(current, replanOverlayRef.current));
+      map.getSource("hazards")?.setData(buildHazardsGeoJson(current));
+      map.getSource("obstacles")?.setData(buildObstaclesGeoJson(current, newSet));
+      map.getSource("routes")?.setData(buildRoutesGeoJson(current, replanOverlayRef.current));
 
-    if (map.getLayer("sector-internal-grid")) {
-      map.setLayoutProperty(
-        "sector-internal-grid",
-        "visibility",
-        showGridRef.current ? "visible" : "none"
-      );
+      if (map.getLayer("sector-internal-grid")) {
+        map.setLayoutProperty(
+          "sector-internal-grid",
+          "visibility",
+          showGridRef.current ? "visible" : "none"
+        );
+      }
+    } catch {
+      // Ignore transient style-reload transitions
     }
   };
 
   // Initialize MapLibre GL JS ONCE (never re-created on WebSocket state updates!)
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
+    mountedRef.current = true;
+    fallbackUsedRef.current = false;
 
     // Ensure MapLibre Web Worker loads cleanly in both Vite dev and production builds
     maplibregl.setWorkerUrl(maplibreWorkerUrl);
@@ -657,12 +664,14 @@ export default function OperationsMap({
     );
 
     map.on("style.load", () => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       styleReadyRef.current = false;
       setMapErrorMsg("");
       ensureSourcesAndLayers(map);
     });
 
     map.on("error", (e) => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       const msg = String(e?.error?.message || e?.message || "");
       const status = e?.error?.status;
       if (
@@ -688,11 +697,13 @@ export default function OperationsMap({
     });
 
     map.on("dragstart", () => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       // Allow operator to break out of follow-robot camera cleanly by dragging
       if (followRobotRef.current) setFollowRobotId("");
     });
 
     map.on("mousemove", (e) => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       const g = stateRef.current?.grid;
       const cell = lngLatToGrid(
         e.lngLat.lng,
@@ -703,9 +714,13 @@ export default function OperationsMap({
       setHoverGrid(cell);
     });
 
-    map.on("mouseleave", () => setHoverGrid(null));
+    map.on("mouseleave", () => {
+      if (!mountedRef.current || mapRef.current !== map) return;
+      setHoverGrid(null);
+    });
 
     map.on("click", async (e) => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       const tool = activeToolRef.current;
       const g = stateRef.current?.grid;
       const lookups = cellLookupsRef.current;
@@ -803,21 +818,40 @@ export default function OperationsMap({
     mapRef.current = map;
 
     const resizeObserver = new ResizeObserver(() => {
+      if (!mountedRef.current || mapRef.current !== map) return;
       map.resize();
     });
     resizeObserver.observe(mapContainerRef.current);
 
     return () => {
+      mountedRef.current = false;
       resizeObserver.disconnect();
-      Object.values(robotMarkersRef.current).forEach((m) => m.marker.remove());
-      Object.values(baseMarkersRef.current).forEach((m) => m.remove());
-      Object.values(emergencyMarkersRef.current).forEach((m) => m.remove());
+      Object.values(robotMarkersRef.current).forEach((entry) => {
+        if (entry?.el) {
+          entry.el.onclick = null;
+          entry.el.onmouseenter = null;
+          entry.el.onmouseleave = null;
+        }
+        entry?.marker?.remove();
+      });
+      Object.values(baseMarkersRef.current).forEach((marker) => {
+        const el = marker?.getElement?.();
+        if (el) el.onclick = null;
+        marker?.remove();
+      });
+      Object.values(emergencyMarkersRef.current).forEach((marker) => {
+        const el = marker?.getElement?.();
+        if (el) el.onclick = null;
+        marker?.remove();
+      });
       robotMarkersRef.current = {};
       baseMarkersRef.current = {};
       emergencyMarkersRef.current = {};
-      map.remove();
+      interpRef.current = {};
+      inFlightCellsRef.current.clear();
       mapRef.current = null;
       styleReadyRef.current = false;
+      map.remove();
     };
   }, []);
 
@@ -1013,7 +1047,7 @@ export default function OperationsMap({
       const map = mapRef.current;
       const currentFleet = stateRef.current?.fleet || [];
 
-      if (map) {
+      if (map && mountedRef.current) {
         for (const bot of currentFleet) {
           const entry = robotMarkersRef.current[bot.id];
           const rec = interpRef.current[bot.id];

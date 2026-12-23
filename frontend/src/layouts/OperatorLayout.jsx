@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useRealOps } from "../context/RealOpsContext";
 import { SimulationProvider, useSimulation } from "../context/SimulationContext";
+import ErrorBoundary from "../components/ErrorBoundary";
 
 const OPERATOR_NAV = [
   {
@@ -258,7 +259,11 @@ function OperatorShell({ children }) {
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto p-3">{children}</main>
+        <main className="flex-1 overflow-y-auto p-3">
+          <ErrorBoundary resetKey={location.pathname} title="Command View Recovery">
+            {children}
+          </ErrorBoundary>
+        </main>
       </div>
     </div>
   );

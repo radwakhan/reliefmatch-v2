@@ -1,9 +1,11 @@
 import React, { useState } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import { Menu, ShieldAlert, X } from "lucide-react";
 import { useRealOps } from "../context/RealOpsContext";
+import ErrorBoundary from "../components/ErrorBoundary";
 
 export default function PublicLayout({ children }) {
+  const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const { realNotice, setRealNotice } = useRealOps();
 
@@ -116,7 +118,11 @@ export default function PublicLayout({ children }) {
         </div>
       )}
 
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-6">{children}</main>
+      <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-6">
+        <ErrorBoundary resetKey={location.pathname} title="Page Recovery">
+          {children}
+        </ErrorBoundary>
+      </main>
 
       <footer className="border-t border-cmd-border/60 bg-cmd-surface py-4 px-4 text-xs text-cmd-muted">
         <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">

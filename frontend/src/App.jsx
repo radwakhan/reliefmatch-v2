@@ -1,5 +1,6 @@
 import React from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { RealOpsProvider, useRealOps } from "./context/RealOpsContext";
 import PublicLayout from "./layouts/PublicLayout";
 import RescueTeamLayout from "./layouts/RescueTeamLayout";
@@ -28,9 +29,10 @@ function RequireRole({ allowedRoles, redirectTo, children }) {
 
 export default function App() {
   return (
-    <RealOpsProvider>
-      <BrowserRouter>
-        <Routes>
+    <ErrorBoundary fullScreen title="ReliefMatch Application Recovery">
+      <RealOpsProvider>
+        <BrowserRouter>
+          <Routes>
           {/* Public & Citizen Website */}
           <Route
             path="/"
@@ -122,8 +124,9 @@ export default function App() {
           <Route path="/logistics" element={<Navigate to="/operator/resources" replace />} />
 
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </RealOpsProvider>
+          </Routes>
+        </BrowserRouter>
+      </RealOpsProvider>
+    </ErrorBoundary>
   );
 }

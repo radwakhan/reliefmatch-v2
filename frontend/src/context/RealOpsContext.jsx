@@ -183,8 +183,18 @@ export function RealOpsProvider({ children }) {
     return () => {
       disposed = true;
       clearInterval(pingId);
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) wsRef.current.close();
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore close errors
+        }
+        wsRef.current = null;
+      }
     };
   }, [token, user?.role, user?.team_id]);
 

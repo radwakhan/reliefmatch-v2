@@ -1,9 +1,11 @@
 import React from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { LogOut, ShieldAlert, Wifi, WifiOff, X } from "lucide-react";
 import { useRealOps } from "../context/RealOpsContext";
+import ErrorBoundary from "../components/ErrorBoundary";
 
 export default function RescueTeamLayout({ children }) {
+  const location = useLocation();
   const navigate = useNavigate();
   const { user, realWsStatus, logout, realNotice, setRealNotice } = useRealOps();
 
@@ -84,7 +86,11 @@ export default function RescueTeamLayout({ children }) {
         </div>
       )}
 
-      <main className="flex-1 mx-auto w-full max-w-5xl p-3">{children}</main>
+      <main className="flex-1 mx-auto w-full max-w-5xl p-3">
+        <ErrorBoundary resetKey={location.pathname} title="Rescue Portal Recovery">
+          {children}
+        </ErrorBoundary>
+      </main>
     </div>
   );
 }

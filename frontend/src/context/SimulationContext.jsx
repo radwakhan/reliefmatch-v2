@@ -140,10 +140,29 @@ export function SimulationProvider({ enabled = false, children }) {
     return () => {
       active = false;
       clearInterval(pingInterval);
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) wsRef.current.close();
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore close errors
+        }
+        wsRef.current = null;
+      }
     };
   }, [processIncomingState, refreshState]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const runAction = useCallback(
     async (fn, successMsg = null) => {
